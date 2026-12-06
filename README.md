@@ -30,6 +30,12 @@ Turn it off again once you've got your server: `gh workflow disable monitor.yml`
 
 ---
 
+## Optional: send through `notices`
+
+By default the alert goes out through the script's own stdlib ntfy client, with no dependency. Set the repository variable `NOTIFY_VIA=notices` (the workflow then runs `pip install notices`) to send it as a [`notices`](https://github.com/thorwhalen/notices) notice instead: the same `NTFY_SERVER`, `NTFY_TOPIC`, `NTFY_TOKEN` and `NTFY_PRIORITY` build the ntfy channel, the alert keeps its title, text, priority, `rocket` tag and Console link, and the notice id is derived from the alert, so an identical alert is not sent twice. Webhook alerts stay on the built-in path. Nothing changes for anyone who does not set it.
+
+---
+
 ## 1. Get a read-only Hetzner API token
 
 The script only ever issues `GET` requests, so give it the weakest token that works.

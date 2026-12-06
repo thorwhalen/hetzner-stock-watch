@@ -280,3 +280,63 @@ class TestConfig(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+try:
+    import notices  # noqa: F401
+
+    HAVE_NOTICES = True
+except ImportError:
+    HAVE_NOTICES = False
+
+
+import check_hetzner  # noqa: E402
+from check_hetzner import Config, HetznerWatchError  # noqa: E402
+
+
+class TestNotifyViaNotices(unittest.TestCase):
+    def test_default_is_the_builtin_client_and_the_choice_is_validated(self):
+        self.assertEqual(Config.from_env({"HCLOUD_TOKEN": "t"}).notify_via, "builtin")
+        self.assertEqual(Config.from_env({"HCLOUD_TOKEN": "t", "NOTIFY_VIA": "Notices"}).notify_via, "notices")
+        with self.assertRaises(HetznerWatchError):
+            _cfg(notify_via="carrier-pigeon")
+
+    @unittest.skipUnless(HAVE_NOTICES, "needs the notices package")
+    def test_the_alert_reaches_the_channel_as_a_notice(self):
+        from notices import Notifier
+        from notices.channels.recording import RecordingChannel
+
+        channel = RecordingChannel("ntfy")
+        notifier = Notifier(channels={"ntfy": channel}, ledger={})
+        cfg = _cfg(ntfy_topic="unit-test-topic", notify_via="notices")
+        delivered = check_hetzner.notify(
+            cfg, title="cx33 is available", message="nbg1: cx33", priority="urgent",
+            tags="rocket", notifier=notifier,
+        )
+        self.assertEqual(delivered, ["ntfy"])
+        (sent,) = [o for o in channel.outbox if o["op"] == "send"]
+        notice = sent["notice"]
+        self.assertEqual(notice.title, "cx33 is available")
+        self.assertEqual(notice.description, "nbg1: cx33")
+        self.assertEqual(notice.urgency, "urgent")
+        self.assertEqual(notice.tags, ("rocket",))
+        self.assertEqual(notice.url, check_hetzner.CONSOLE_URL)
+        self.assertTrue(notice.reveal)
+        # the same alert again is the same notice: nothing is sent twice
+        check_hetzner.notify(
+            cfg, title="cx33 is available", message="nbg1: cx33", priority="urgent",
+            tags="rocket", notifier=notifier,
+        )
+        self.assertEqual(len([o for o in channel.outbox if o["op"] == "send"]), 1)
+
+    def test_builtin_path_does_not_touch_notices(self):
+        sent = []
+        original = check_hetzner.notify_ntfy
+        check_hetzner.notify_ntfy = lambda cfg, **kw: sent.append(kw)
+        try:
+            check_hetzner.notify(
+                _cfg(ntfy_topic="t"), title="x", message="y", priority="high"
+            )
+        finally:
+            check_hetzner.notify_ntfy = original
+        self.assertEqual(sent[0]["priority"], "high")
