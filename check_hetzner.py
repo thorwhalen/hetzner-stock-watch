@@ -75,6 +75,8 @@ DEFAULT_ALERT_PRIORITY = "urgent"
 CONSOLE_URL = "https://console.hetzner.cloud/projects"
 USER_AGENT = "hetzner-stock-watch/1.0 (+https://github.com/thorwhalen/hetzner-stock-watch)"
 NOTIFY_MODES = ("new", "always", "never")
+#: How the ntfy alert is sent: the built-in stdlib client, or the `notices` package.
+NOTIFY_VIAS = ("builtin", "notices")
 RETRYABLE_STATUS = frozenset({408, 429, 500, 502, 503, 504})
 
 
@@ -160,6 +162,7 @@ class Config:
     ntfy_priority: str = DEFAULT_ALERT_PRIORITY
     webhook_url: str | None = None
     notify_mode: str = DEFAULT_NOTIFY_MODE
+    notify_via: str = "builtin"
     state_file: str = DEFAULT_STATE_FILE
     # --- plumbing ---
     api_root: str = API_ROOT
@@ -173,6 +176,8 @@ class Config:
             raise HetznerWatchError(
                 f"notify_mode={self.notify_mode!r} not in {NOTIFY_MODES}"
             )
+        if self.notify_via not in NOTIFY_VIAS:
+            raise HetznerWatchError(f"notify_via={self.notify_via!r} not in {NOTIFY_VIAS}")
 
     @property
     def has_notifier(self) -> bool:
@@ -220,6 +225,7 @@ class Config:
             ntfy_priority=_env_str(env, "NTFY_PRIORITY", DEFAULT_ALERT_PRIORITY),
             webhook_url=_env_str(env, "WEBHOOK_URL"),
             notify_mode=_env_str(env, "NOTIFY_MODE", DEFAULT_NOTIFY_MODE).lower(),
+            notify_via=_env_str(env, "NOTIFY_VIA", "builtin").lower(),
             state_file=_env_str(env, "STATE_FILE", DEFAULT_STATE_FILE),
             api_root=_env_str(env, "HCLOUD_API_ROOT", API_ROOT),
             currency=_env_str(env, "CURRENCY", DEFAULT_CURRENCY),
@@ -530,6 +536,50 @@ def notify_ntfy(cfg: Config, *, title: str, message: str, priority: str, tags: s
     _post(url, message.encode("utf-8"), headers=headers, timeout_s=cfg.timeout_s)
 
 
+#: ntfy priority names, as ``NTFY_PRIORITY`` spells them, in `notices`' urgency words.
+_URGENCY_OF_PRIORITY = {
+    "min": "min", "1": "min", "low": "low", "2": "low", "default": "normal",
+    "3": "normal", "high": "high", "4": "high", "urgent": "urgent", "max": "urgent",
+    "5": "urgent",
+}
+
+
+def notify_notices(
+    cfg: Config, *, title: str, message: str, priority: str, tags: str, notifier=None
+) -> None:
+    """Send the alert as a `notices` notice on an ntfy channel built from the same
+    ``NTFY_*`` settings. ``notifier`` is the seam (tests inject one holding a recording
+    channel); by default a ``notices.Notifier`` with one ntfy channel, no files kept.
+    Needs ``pip install notices``."""
+    try:
+        from notices import Notice, Notifier
+        from notices.channels.ntfy import NtfyChannel
+    except ImportError as exc:
+        raise HetznerWatchError(
+            "NOTIFY_VIA=notices needs the notices package: pip install notices"
+        ) from exc
+    import hashlib
+
+    notice = Notice(
+        id="hetzner-stock-watch:" + hashlib.sha256(f"{title}\n{message}".encode()).hexdigest()[:16],
+        title=title,
+        description=message,
+        urgency=_URGENCY_OF_PRIORITY.get(priority.lower(), "normal"),
+        tags=tuple(t for t in tags.split(",") if t),
+        url=CONSOLE_URL,
+        reveal=True,  # the alert is what the user asked to see on their phone
+    )
+    if notifier is None:
+        channel = NtfyChannel(
+            "ntfy", topic=cfg.ntfy_topic, server=cfg.ntfy_server, token=cfg.ntfy_token
+        )
+        notifier = Notifier(channels={"ntfy": channel}, ledger={})
+    receipts = notifier.send(notice)
+    failed = [r for r in receipts if getattr(r, "status", "") == "failed"]
+    if failed:
+        raise OSError(f"notices could not deliver: {failed[0]}")
+
+
 def notify_webhook(cfg: Config, *, title: str, message: str, offers: Sequence[Offer]) -> None:
     payload = {
         "title": title,
@@ -553,13 +603,21 @@ def notify(
     offers: Sequence[Offer] = (),
     priority: str | None = None,
     tags: str = "rocket",
+    notifier=None,
 ) -> list[str]:
     """Fan out to every configured channel. Returns the channels that succeeded."""
     delivered: list[str] = []
     for channel, send in (
-        ("ntfy", lambda: notify_ntfy(
-            cfg, title=title, message=message,
-            priority=priority or cfg.ntfy_priority, tags=tags,
+        ("ntfy", lambda: (
+            notify_notices(
+                cfg, title=title, message=message,
+                priority=priority or cfg.ntfy_priority, tags=tags, notifier=notifier,
+            )
+            if cfg.notify_via == "notices"
+            else notify_ntfy(
+                cfg, title=title, message=message,
+                priority=priority or cfg.ntfy_priority, tags=tags,
+            )
         )),
         ("webhook", lambda: notify_webhook(cfg, title=title, message=message, offers=offers)),
     ):

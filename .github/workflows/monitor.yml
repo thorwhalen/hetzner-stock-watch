@@ -63,6 +63,7 @@ jobs:
       INCLUDE_DEPRECATED: ${{ vars.INCLUDE_DEPRECATED }}
       CURRENCY: ${{ vars.CURRENCY }}
       NOTIFY_MODE: ${{ inputs.notify_mode || vars.NOTIFY_MODE }}
+      NOTIFY_VIA: ${{ vars.NOTIFY_VIA }}
       STATE_FILE: .state/seen.json
 
     steps:
@@ -96,6 +97,10 @@ jobs:
           path: .state
           key: hetzner-state-${{ github.run_id }}
           restore-keys: hetzner-state-
+
+      - name: Install notices (only when NOTIFY_VIA=notices)
+        if: ${{ vars.NOTIFY_VIA == 'notices' }}
+        run: pip install notices
 
       - name: Send test notification
         if: ${{ inputs.notify_test }}
