@@ -314,6 +314,17 @@ class TestUndeliveredAlerts(unittest.TestCase):
             self.assertEqual(len(sent), 3)
             self.assertIn("Back out of stock", sent[2])
 
+    def test_a_sellout_is_told_after_a_restock_that_was_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sent = []
+            self._poll(tmp, ["nbg1"], up=True, sent=sent)
+            self._poll(tmp, [], up=False, sent=sent)
+            self._poll(tmp, ["nbg1"], up=False, sent=sent)
+            self._poll(tmp, [], up=True, sent=sent)
+            self.assertEqual(len(sent), 2)
+            self.assertIn("Back out of stock", sent[1])
+            self.assertEqual(self._poll(tmp, [], up=True, sent=sent).gone, [])
+
     def test_only_the_alert_that_failed_is_owed(self):
         with tempfile.TemporaryDirectory() as tmp:
             sent = []

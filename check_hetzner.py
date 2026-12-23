@@ -735,7 +735,7 @@ def check(
     fresh = [o for o in offers if o.key not in seen]
     gone = sorted((seen | unsent_gone) - current)
     result = CheckResult(offers=offers, fresh=fresh, gone=gone)
-    to_save, unsent_gone = set(current), set()
+    to_save, still_owed = set(current), set()
 
     print(f"Watching: {_spec_summary(cfg)}")
     print(f"Scanned {len(server_types)} server types.")
@@ -765,6 +765,9 @@ def check(
         print(f"Notified via: {', '.join(result.notified) or '(nothing delivered)'}")
         if not result.notified:
             to_save -= {o.key for o in fresh}
+            # A plan whose sell-out is owed too was last reported in stock: if it sells
+            # out again before a push works, that is still to be told.
+            still_owed |= unsent_gone & current
     elif to_announce:
         print("No notifier configured (set NTFY_TOPIC or WEBHOOK_URL) - not alerting.")
 
@@ -781,9 +784,9 @@ def check(
             )
             result.notified += delivered
             if not delivered:
-                unsent_gone = set(gone)
+                still_owed |= set(gone)
 
-    save_seen(cfg.state_file, to_save, spec=spec, unsent_gone=unsent_gone)
+    save_seen(cfg.state_file, to_save, spec=spec, unsent_gone=still_owed)
     _write_step_summary(cfg, offers, fresh)
     return result
 
