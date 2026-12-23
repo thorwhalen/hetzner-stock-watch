@@ -487,12 +487,28 @@ def load_spec(path: str) -> str | None:
         return None
 
 
-def save_seen(path: str, seen: Iterable[str], *, spec: str | None = None) -> None:
+def load_unsent_gone(path: str) -> set[str]:
+    """The sold-out keys whose "sold out again" alert has not gone out yet."""
+    try:
+        with open(path, encoding="utf-8") as stream:
+            return set(json.load(stream).get("unsent_gone") or ())
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return set()
+
+
+def save_seen(
+    path: str,
+    seen: Iterable[str],
+    *,
+    spec: str | None = None,
+    unsent_gone: Iterable[str] = (),
+) -> None:
     directory = os.path.dirname(path)
     if directory:
         os.makedirs(directory, exist_ok=True)
     payload = {
         "seen": sorted(seen),
+        "unsent_gone": sorted(unsent_gone),
         "spec": spec,
         "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
@@ -697,6 +713,10 @@ def check(
     """Run one poll: fetch, match, diff against state, notify, persist.
 
     ``server_types_source`` is the seam for tests and for ``--fixture``.
+
+    An alert that no channel took is owed: its offers are not saved as seen, and its
+    sold-out keys are saved as unsent, so the next poll announces them again. A plan that
+    is back in stock before its sell-out was announced is announced as available.
     """
     server_types = server_types_source(cfg)
     locations = locations_source(cfg)
@@ -706,14 +726,16 @@ def check(
     )
     spec = _spec_summary(cfg)
     seen = load_seen(cfg.state_file)
+    unsent_gone = load_unsent_gone(cfg.state_file)
     if load_spec(cfg.state_file) != spec:
         # State recorded for a different watch (e.g. the old 32 GB spec): its keys say
         # nothing about this one, so they must not read as "went out of stock".
-        seen = set()
+        seen = unsent_gone = set()
     current = {o.key for o in offers}
     fresh = [o for o in offers if o.key not in seen]
-    gone = sorted(seen - current)
+    gone = sorted((seen | unsent_gone) - current)
     result = CheckResult(offers=offers, fresh=fresh, gone=gone)
+    to_save, still_owed = set(current), set()
 
     print(f"Watching: {_spec_summary(cfg)}")
     print(f"Scanned {len(server_types)} server types.")
@@ -741,13 +763,18 @@ def check(
         )
         result.notified = notify(cfg, title=title, message=body, offers=to_announce)
         print(f"Notified via: {', '.join(result.notified) or '(nothing delivered)'}")
+        if not result.notified:
+            to_save -= {o.key for o in fresh}
+            # A plan whose sell-out is owed too was last reported in stock: if it sells
+            # out again before a push works, that is still to be told.
+            still_owed |= unsent_gone & current
     elif to_announce:
         print("No notifier configured (set NTFY_TOPIC or WEBHOOK_URL) - not alerting.")
 
     if gone and cfg.notify_mode != "never":
         print(f"NO LONGER AVAILABLE: {', '.join(gone)}")
         if cfg.has_notifier:
-            result.notified += notify(
+            delivered = notify(
                 cfg,
                 title=f"Hetzner: {gone[0]} sold out again",
                 message="Back out of stock (no action needed):\n"
@@ -755,8 +782,11 @@ def check(
                 priority="default",
                 tags="x",
             )
+            result.notified += delivered
+            if not delivered:
+                still_owed |= set(gone)
 
-    save_seen(cfg.state_file, current, spec=spec)
+    save_seen(cfg.state_file, to_save, spec=spec, unsent_gone=still_owed)
     _write_step_summary(cfg, offers, fresh)
     return result
 

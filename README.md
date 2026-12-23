@@ -211,7 +211,7 @@ If a location entry has **no** `available` key at all, it is treated as *availab
 
 ## Repeat-alert suppression
 
-The set of in-stock `type@location` pairs is written to `.state/seen.json` and carried between runs by the Actions cache. You get one push when a pair appears and one when it disappears (a lower-priority "sold out again"); nothing in between.
+The set of in-stock `type@location` pairs is written to `.state/seen.json` and carried between runs by the Actions cache. You get one push when a pair appears and one when it disappears (a lower-priority "sold out again"); nothing in between. If a push reaches no channel, it is owed, and the next run sends it again. A channel that takes the message and then fails to answer (a timeout, a 500) therefore gets it more than once. A run in `never` mode, or without a channel, clears what is owed.
 
 To deliberately re-alert on everything currently in stock:
 
@@ -225,6 +225,6 @@ gh workflow run monitor.yml -f reset_state=true
 check_hetzner.py                  the checker: fetch, filter, dedupe, notify
 .github/workflows/monitor.yml     the schedule + manual dispatch
 .github/workflows/tests.yml       runs the suite on every push
-tests/test_check_hetzner.py       32 tests, standard library only
+tests/test_check_hetzner.py       the tests, standard library only
 tests/fixture_server_types.json   sample API response covering the tricky cases
 ```
