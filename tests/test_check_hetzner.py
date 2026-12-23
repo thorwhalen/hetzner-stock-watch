@@ -238,7 +238,7 @@ class TestUndeliveredAlerts(unittest.TestCase):
 
     def _poll(self, tmp, available, *, up, sent, **cfg_kwargs):
         """One poll with cx33 in stock at ``available``. ``up`` says which pushes work:
-        all, none, or those to a URL that contains it."""
+        all, none, the first of the poll, or those to a URL that contains it."""
         types = [{
             "name": "cx33", "memory": 8, "cpu_type": "shared", "architecture": "x86",
             "locations": [
@@ -250,8 +250,11 @@ class TestUndeliveredAlerts(unittest.TestCase):
                    server_types=("cx33",), locations=(), **cfg_kwargs)
         import check_hetzner
 
+        before = len(sent)
+
         def post(url, body, **_):
-            if not (up if isinstance(up, bool) else up in url):
+            works = {"first": len(sent) == before}.get(up, up)
+            if not (works if isinstance(works, bool) else works in url):
                 raise OSError("push service down")
             sent.append(body.decode())
 
@@ -298,6 +301,46 @@ class TestUndeliveredAlerts(unittest.TestCase):
             self._poll(tmp, ["fsn1", "nbg1"], up=False, sent=sent)
             result = self._poll(tmp, ["fsn1", "nbg1"], up=True, sent=sent)
             self.assertEqual([o.key for o in result.fresh], ["cx33@fsn1"])
+
+    def test_a_restock_is_announced_though_its_sellout_was_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sent = []
+            self._poll(tmp, ["nbg1"], up=True, sent=sent)
+            self._poll(tmp, [], up=False, sent=sent)
+            self._poll(tmp, ["nbg1"], up=True, sent=sent)
+            self.assertEqual(len(sent), 2)
+            self.assertIn("Rescale", sent[1])
+            self._poll(tmp, [], up=True, sent=sent)
+            self.assertEqual(len(sent), 3)
+            self.assertIn("Back out of stock", sent[2])
+
+    def test_only_the_alert_that_failed_is_owed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sent = []
+            self._poll(tmp, ["nbg1"], up=True, sent=sent)
+            # fsn1 appears and nbg1 sells out in one poll; only the first push works
+            self._poll(tmp, ["fsn1"], up="first", sent=sent)
+            self.assertEqual(len(sent), 2)
+            result = self._poll(tmp, ["fsn1"], up=True, sent=sent)
+            self.assertEqual((result.fresh, result.gone), ([], ["cx33@nbg1"]))
+            self.assertIn("Back out of stock", sent[2])
+
+    def test_always_mode_remembers_what_it_announced_before_a_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sent = []
+            always = {"notify_mode": "always", "sent": sent}
+            self._poll(tmp, ["nbg1"], up=True, **always)
+            self._poll(tmp, ["fsn1", "nbg1"], up=False, **always)
+            result = self._poll(tmp, ["fsn1", "nbg1"], up=True, **always)
+            self.assertEqual([o.key for o in result.fresh], ["cx33@fsn1"])
+
+    def test_a_silent_watch_owes_nothing(self):
+        for silent in ({"notify_mode": "never"}, {"ntfy_topic": ""}):
+            with self.subTest(silent), tempfile.TemporaryDirectory() as tmp:
+                self._poll(tmp, ["nbg1"], up=True, sent=[], **silent)
+                self._poll(tmp, [], up=True, sent=[], **silent)
+                result = self._poll(tmp, [], up=True, sent=[], **silent)
+                self.assertEqual(result.gone, [])
 
     def test_one_channel_is_enough(self):
         with tempfile.TemporaryDirectory() as tmp:
