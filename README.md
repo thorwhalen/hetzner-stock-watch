@@ -211,7 +211,7 @@ If a location entry has **no** `available` key at all, it is treated as *availab
 
 ## Repeat-alert suppression
 
-The set of in-stock `type@location` pairs is written to `.state/seen.json` and carried between runs by the Actions cache. You get one push when a pair appears and one when it disappears (a lower-priority "sold out again"); nothing in between.
+The set of in-stock `type@location` pairs is written to `.state/seen.json` and carried between runs by the Actions cache. You get one push when a pair appears and one when it disappears (a lower-priority "sold out again"); nothing in between. If a push reaches no channel, the change is not recorded, and the next run sends it again.
 
 To deliberately re-alert on everything currently in stock:
 

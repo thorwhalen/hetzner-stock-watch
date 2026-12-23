@@ -233,6 +233,88 @@ class TestTransitions(unittest.TestCase):
             self.assertEqual(sent, [])
 
 
+class TestUndeliveredAlerts(unittest.TestCase):
+    """An alert that reached no channel is sent again by the next poll."""
+
+    def _poll(self, tmp, available, *, up, sent, **cfg_kwargs):
+        """One poll with cx33 in stock at ``available``. ``up`` says which pushes work:
+        all, none, or those to a URL that contains it."""
+        types = [{
+            "name": "cx33", "memory": 8, "cpu_type": "shared", "architecture": "x86",
+            "locations": [
+                {"name": name, "available": name in available} for name in ("fsn1", "nbg1")
+            ],
+        }]
+        cfg_kwargs.setdefault("ntfy_topic", "t")
+        cfg = _cfg(state_file=os.path.join(tmp, "seen.json"),
+                   server_types=("cx33",), locations=(), **cfg_kwargs)
+        import check_hetzner
+
+        def post(url, body, **_):
+            if not (up if isinstance(up, bool) else up in url):
+                raise OSError("push service down")
+            sent.append(body.decode())
+
+        original = check_hetzner._post
+        check_hetzner._post = post
+        try:
+            return check(cfg, server_types_source=lambda _c: types,
+                         locations_source=lambda _c: {}, now=NOW)
+        finally:
+            check_hetzner._post = original
+
+    def test_an_offer_is_announced_until_its_alert_goes_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sent = []
+            self._poll(tmp, ["nbg1"], up=False, sent=sent)
+            self._poll(tmp, ["nbg1"], up=True, sent=sent)
+            self.assertEqual(len(sent), 1)
+            self.assertIn("Rescale", sent[0])
+            self._poll(tmp, ["nbg1"], up=True, sent=sent)
+            self.assertEqual(len(sent), 1, "delivered: no repeat")
+
+    def test_a_sellout_is_announced_until_its_alert_goes_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sent = []
+            self._poll(tmp, ["nbg1"], up=True, sent=sent)
+            self._poll(tmp, [], up=False, sent=sent)
+            self._poll(tmp, [], up=True, sent=sent)
+            self.assertEqual(len(sent), 2)
+            self.assertIn("Back out of stock", sent[1])
+            self._poll(tmp, [], up=True, sent=sent)
+            self.assertEqual(len(sent), 2, "delivered: no repeat")
+
+    def test_an_offer_nobody_heard_of_sells_out_in_silence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sent = []
+            self._poll(tmp, ["nbg1"], up=False, sent=sent)
+            self._poll(tmp, [], up=True, sent=sent)
+            self.assertEqual(sent, [])
+
+    def test_only_the_undelivered_offer_is_new_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sent = []
+            self._poll(tmp, ["nbg1"], up=True, sent=sent)
+            self._poll(tmp, ["fsn1", "nbg1"], up=False, sent=sent)
+            result = self._poll(tmp, ["fsn1", "nbg1"], up=True, sent=sent)
+            self.assertEqual([o.key for o in result.fresh], ["cx33@fsn1"])
+
+    def test_one_channel_is_enough(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sent = []
+            self._poll(tmp, ["nbg1"], up="webhook", sent=sent,
+                       webhook_url="https://webhook.invalid")
+            self.assertEqual(len(sent), 1)
+            result = self._poll(tmp, ["nbg1"], up=True, sent=sent)
+            self.assertEqual(result.fresh, [])
+
+    def test_without_a_channel_sightings_are_still_recorded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._poll(tmp, ["nbg1"], up=True, sent=[], ntfy_topic="")
+            result = self._poll(tmp, ["nbg1"], up=True, sent=[], ntfy_topic="")
+            self.assertEqual(result.fresh, [])
+
+
 class TestConfig(unittest.TestCase):
     def test_env_defaults_target_cx33_at_nbg1(self):
         cfg = Config.from_env({"HCLOUD_TOKEN": "x"})

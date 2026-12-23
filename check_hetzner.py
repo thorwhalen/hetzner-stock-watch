@@ -697,6 +697,9 @@ def check(
     """Run one poll: fetch, match, diff against state, notify, persist.
 
     ``server_types_source`` is the seam for tests and for ``--fixture``.
+
+    What is saved is what the user was told: when no channel took an alert, its offers
+    (or its sold-out keys) stay out of the change, so the next poll announces them again.
     """
     server_types = server_types_source(cfg)
     locations = locations_source(cfg)
@@ -714,6 +717,7 @@ def check(
     fresh = [o for o in offers if o.key not in seen]
     gone = sorted(seen - current)
     result = CheckResult(offers=offers, fresh=fresh, gone=gone)
+    told = set(current)
 
     print(f"Watching: {_spec_summary(cfg)}")
     print(f"Scanned {len(server_types)} server types.")
@@ -741,13 +745,15 @@ def check(
         )
         result.notified = notify(cfg, title=title, message=body, offers=to_announce)
         print(f"Notified via: {', '.join(result.notified) or '(nothing delivered)'}")
+        if not result.notified:
+            told -= {o.key for o in fresh}
     elif to_announce:
         print("No notifier configured (set NTFY_TOPIC or WEBHOOK_URL) - not alerting.")
 
     if gone and cfg.notify_mode != "never":
         print(f"NO LONGER AVAILABLE: {', '.join(gone)}")
         if cfg.has_notifier:
-            result.notified += notify(
+            delivered = notify(
                 cfg,
                 title=f"Hetzner: {gone[0]} sold out again",
                 message="Back out of stock (no action needed):\n"
@@ -755,8 +761,11 @@ def check(
                 priority="default",
                 tags="x",
             )
+            result.notified += delivered
+            if not delivered:
+                told |= set(gone)
 
-    save_seen(cfg.state_file, current, spec=spec)
+    save_seen(cfg.state_file, told, spec=spec)
     _write_step_summary(cfg, offers, fresh)
     return result
 
